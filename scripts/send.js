@@ -13,6 +13,10 @@
  *   echo "[MEDIA:image]/path/to/image.png" | node scripts/send.js <endpoint_id>
  *   echo "[MEDIA:file]/path/to/doc.pdf" | node scripts/send.js <endpoint_id>
  *
+ * Text longer than one WeChat message (4000 characters) is sent as several
+ * messages, split at paragraph, line, sentence or word boundaries (see
+ * src/lib/text-split.js).
+ *
  * The endpoint_id format from C4: "<normalized_account_id>|to:<wechat_user_id>"
  * Context token is loaded from the account's token cache if available.
  */
@@ -25,6 +29,7 @@ import { AccountStore } from '../src/lib/account-store.js';
 import { ContextTokenStore } from '../src/lib/context-tokens.js';
 import { getConfig } from '../src/lib/config.js';
 import { uploadMedia, MEDIA_TYPE } from '../src/lib/media-upload.js';
+import { splitText } from '../src/lib/text-split.js';
 
 const DATA_DIR = process.env.ZYLOS_WECHAT_DATA_DIR
   || join(process.env.HOME || '', 'zylos/components/wechat');
@@ -199,11 +204,7 @@ async function main() {
     }
   } else {
     const clientId = `zylos-wechat:${Date.now()}-${randomBytes(4).toString('hex')}`;
-    const MAX_CHARS = 4000;
-    const chunks = [];
-    for (let i = 0; i < text.length; i += MAX_CHARS) {
-      chunks.push(text.slice(i, i + MAX_CHARS));
-    }
+    const chunks = splitText(text);
 
     for (let i = 0; i < chunks.length; i++) {
       const resp = await client.sendMessage({

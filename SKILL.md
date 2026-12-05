@@ -105,6 +105,12 @@ echo "hello" | node scripts/send.js "<normalized_account_id>|to:<wechat_user_id>
 echo "[MEDIA:image]/path/to/photo.png" | node scripts/send.js "<normalized_account_id>|to:<wechat_user_id>"
 ```
 
+Text longer than 4000 characters (one WeChat message) is sent as several
+messages, cut at a blank line, line break, end of sentence or space, in that
+order of preference; an emoji is never cut in half. A fenced code block is
+moved whole to the next message, or, if it is too long for that, closed and
+reopened across messages so each part still shows as code.
+
 ## Session Groups (multi-session Core)
 
 With a zylos-core that supports multi-session, each inbound message carries a
