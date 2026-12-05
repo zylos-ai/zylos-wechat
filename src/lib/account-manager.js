@@ -46,7 +46,9 @@ export class AccountManager extends EventEmitter {
 
   /**
    * Load and start all saved accounts.
-   * @param {(msgs: object[], accountId: string) => void} onMessages - Message handler
+   * An account's batches are handled one at a time, in arrival order: a
+   * returned promise is awaited before the next batch is passed in.
+   * @param {(msgs: object[], accountId: string, normalizedId: string) => void | Promise<void>} onMessages - Message handler
    */
   async startAll(onMessages) {
     this.#onMessages = onMessages;
@@ -264,8 +266,18 @@ export class AccountManager extends EventEmitter {
       normalizedId,
     });
 
+    // Handle batches one at a time, in arrival order. The poller polls again
+    // without waiting for the handler, so a batch that takes longer (e.g. a
+    // media download) would otherwise be overtaken by the next one and its
+    // messages would reach Core after later ones. A failed batch is logged;
+    // it must not stop the batches queued behind it or crash the process.
+    let handled = Promise.resolve();
     poller.on('messages', (msgs, acctId) => {
-      onMessages(msgs, acctId, normalizedId);
+      handled = handled
+        .then(() => onMessages(msgs, acctId, normalizedId))
+        .catch((err) => {
+          console.error(`[account:${acctId}] Message handling failed:`, err.message);
+        });
     });
 
     poller.on('error', (err, acctId) => {
