@@ -96,7 +96,7 @@ function readJson(file, fallback) {
   }
 }
 
-const dataDir = resolveHomePath(process.env.ZYLOS_WECHAT_DATA_DIR || DEFAULT_DATA_DIR);
+const dataDir = resolveHomePath(process.env.ZYLOS_WECHAT_DATA_DIR || process.env.ZYLOS_DATA_DIR || DEFAULT_DATA_DIR);
 
 export const paths = {
   dataDir: path.resolve(dataDir),

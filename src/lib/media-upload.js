@@ -21,7 +21,7 @@ export const MEDIA_TYPE = {
 };
 
 /** Max upload size: 100 MB */
-const MAX_UPLOAD_SIZE = 100 * 1024 * 1024;
+export const MAX_UPLOAD_SIZE = 100 * 1024 * 1024;
 
 /** CDN upload retry config */
 const CDN_MAX_RETRIES = 3;
@@ -32,6 +32,7 @@ const CDN_MAX_RETRIES = 3;
  * @param {import('./api-client.js').WeChatApiClient} client
  * @param {object} opts
  * @param {string} opts.filePath - Path to local file
+ * @param {import('node:fs/promises').FileHandle} [opts.fileHandle] - Already opened and checked source
  * @param {string} opts.toUserId - Recipient WeChat user ID
  * @param {number} [opts.mediaType] - Auto-detected from extension if not provided
  * @param {string} [opts.fileName] - Override file name
@@ -39,7 +40,7 @@ const CDN_MAX_RETRIES = 3;
  */
 export async function uploadMedia(client, opts) {
   const { filePath, toUserId } = opts;
-  const plaintext = await readFile(filePath);
+  const plaintext = opts.fileHandle ? await opts.fileHandle.readFile() : await readFile(filePath);
 
   if (plaintext.length > MAX_UPLOAD_SIZE) {
     throw new MediaUploadError(`File too large: ${plaintext.length} bytes (max ${MAX_UPLOAD_SIZE})`, 'ERR_WECHAT_FILE_TOO_LARGE');

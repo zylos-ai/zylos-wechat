@@ -3,6 +3,7 @@
  * Outbound send script for zylos-wechat.
  *
  * Called by C4 comm-bridge via c4-send.js:
+ *   node scripts/send.js < delivery-packet.json
  *   node scripts/send.js <endpoint_id> "<message>"
  *   echo "message" | node scripts/send.js <endpoint_id>
  *
@@ -23,11 +24,12 @@ import { join } from 'node:path';
 import { WeChatApiClient } from '../src/lib/api-client.js';
 import { AccountStore } from '../src/lib/account-store.js';
 import { ContextTokenStore } from '../src/lib/context-tokens.js';
-import { getConfig } from '../src/lib/config.js';
+import { getConfig, paths } from '../src/lib/config.js';
 import { uploadMedia, MEDIA_TYPE } from '../src/lib/media-upload.js';
+import { openAttachments, parseDeliveryPacket } from '../src/lib/outbound-attachments.js';
 
-const DATA_DIR = process.env.ZYLOS_WECHAT_DATA_DIR
-  || join(process.env.HOME || '', 'zylos/components/wechat');
+const DATA_DIR = paths.dataDir;
+const MAX_CHARS = 4000;
 
 function arg(name) {
   const i = process.argv.indexOf(name);
@@ -40,7 +42,7 @@ async function readStdin() {
   for await (const chunk of process.stdin) {
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks).toString('utf8').trim();
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 async function stopTypingViaAdmin(userId) {
@@ -73,23 +75,34 @@ async function main() {
   let text;
   let contextToken;
   let accountId;
+  let attachments = [];
 
   const endpointArg = process.argv[2];
   const hasFlags = process.argv.includes('--to') || process.argv.includes('--text');
 
-  if (endpointArg && !hasFlags && !endpointArg.startsWith('-')) {
-    const parts = endpointArg.split('|');
+  if (!endpointArg || (!hasFlags && !endpointArg.startsWith('-'))) {
+    let endpoint = endpointArg;
+    if (endpoint) {
+      const messageArg = process.argv.slice(3).join(' ').trim();
+      text = messageArg || (await readStdin()).trim();
+    } else {
+      if (process.stdin.isTTY) throw new Error('Expected a WeChat delivery packet on stdin');
+      const packet = parseDeliveryPacket(await readStdin());
+      endpoint = packet.endpoint_id;
+      attachments = packet.attachments;
+      text = attachments.length ? packet.content : packet.content.trim();
+    }
+
+    const parts = endpoint.split('|');
     if (parts.length >= 2) {
       accountId = parts[0];
       const toPart = parts.find((p) => p.startsWith('to:'));
       to = toPart ? toPart.slice(3) : parts[1];
     } else {
-      to = endpointArg;
+      to = endpoint;
     }
 
-    const messageArg = process.argv.slice(3).join(' ').trim();
-    text = messageArg || await readStdin();
-    if (!text) {
+    if (!text && attachments.length === 0) {
       console.error('No message provided (expected argv[3] or stdin)');
       process.exit(1);
     }
@@ -100,7 +113,7 @@ async function main() {
     accountId = arg('--account');
   }
 
-  if (!to || !text) {
+  if (!to || (!text && attachments.length === 0)) {
     console.error('Usage:');
     console.error('  node scripts/send.js <endpoint_id> "<message>"');
     console.error('  echo "message" | node scripts/send.js <endpoint_id>');
@@ -159,9 +172,56 @@ async function main() {
     botAgent: cfg.wechat.botAgent,
   });
 
-  const mediaMatch = text.match(/^\[MEDIA:(\w+)\](.+)$/);
+  const clientId = `zylos-wechat:${Date.now()}-${randomBytes(4).toString('hex')}`;
+  async function sendItem(item, id) {
+    const resp = await client.sendMessage({
+      from_user_id: '',
+      to_user_id: to,
+      client_id: id,
+      message_type: 2,
+      message_state: 2,
+      context_token: contextToken,
+      item_list: [item],
+    });
+    if (resp.ret !== undefined && resp.ret !== 0) {
+      throw new Error(`WeChat API error: ret=${resp.ret} errcode=${resp.errcode} errmsg=${resp.errmsg}`);
+    }
+  }
 
-  if (mediaMatch) {
+  async function sendText(body) {
+    for (let offset = 0; offset < body.length; offset += MAX_CHARS) {
+      const chunk = body.slice(offset, offset + MAX_CHARS);
+      await sendItem({ type: 1, text_item: { text: chunk } }, `${clientId}-${offset / MAX_CHARS}`);
+    }
+  }
+
+  const mediaMatch = text.match(/^\[MEDIA:(\w+)\](.+)$/);
+  if (attachments.length) {
+    const handles = await openAttachments(attachments);
+    let sent = 0;
+    try {
+      await sendText(text).catch(error => {
+        throw new Error(`Body send failed before any attachments were sent. ${error.message}`);
+      });
+      for (const [index, attachment] of attachments.entries()) {
+        const item = await uploadMedia(client, {
+          filePath: attachment.path,
+          fileHandle: handles[index],
+          fileName: attachment.name,
+          toUserId: to,
+          mediaType: attachment.kind === 'image' ? MEDIA_TYPE.IMAGE : MEDIA_TYPE.FILE,
+        }).catch(error => {
+          throw new Error(`Attachment ${index + 1} of ${attachments.length} upload failed. Confirmed sent: ${sent}. ${error.message}`);
+        });
+        await sendItem(item, `${clientId}-attachment-${index}`).catch(error => {
+          throw new Error(`Attachment ${index + 1} of ${attachments.length} send failed. Confirmed sent: ${sent}. ${error.message}`);
+        });
+        sent++;
+      }
+    } finally {
+      await Promise.allSettled(handles.map(handle => handle.close()));
+    }
+  } else if (mediaMatch) {
     const mediaTypeStr = mediaMatch[1].toLowerCase();
     const mediaPath = mediaMatch[2].trim();
     const typeMap = {
@@ -182,45 +242,9 @@ async function main() {
       mediaType,
     });
 
-    const clientId = `zylos-wechat:${Date.now()}-${randomBytes(4).toString('hex')}`;
-    const resp = await client.sendMessage({
-      from_user_id: '',
-      to_user_id: to,
-      client_id: clientId,
-      message_type: 2,
-      message_state: 2,
-      context_token: contextToken,
-      item_list: [mediaItem],
-    });
-
-    if (resp.ret !== undefined && resp.ret !== 0) {
-      console.error(`WeChat API error: ret=${resp.ret} errcode=${resp.errcode} errmsg=${resp.errmsg}`);
-      process.exit(1);
-    }
+    await sendItem(mediaItem, clientId);
   } else {
-    const clientId = `zylos-wechat:${Date.now()}-${randomBytes(4).toString('hex')}`;
-    const MAX_CHARS = 4000;
-    const chunks = [];
-    for (let i = 0; i < text.length; i += MAX_CHARS) {
-      chunks.push(text.slice(i, i + MAX_CHARS));
-    }
-
-    for (let i = 0; i < chunks.length; i++) {
-      const resp = await client.sendMessage({
-        from_user_id: '',
-        to_user_id: to,
-        client_id: `${clientId}-${i}`,
-        message_type: 2,
-        message_state: 2,
-        context_token: contextToken,
-        item_list: [{ type: 1, text_item: { text: chunks[i] } }],
-      });
-
-      if (resp.ret !== undefined && resp.ret !== 0) {
-        console.error(`WeChat API error: ret=${resp.ret} errcode=${resp.errcode} errmsg=${resp.errmsg}`);
-        process.exit(1);
-      }
-    }
+    await sendText(text);
   }
 
   await stopTypingViaAdmin(to);

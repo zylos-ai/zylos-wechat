@@ -9,6 +9,11 @@ description: >-
   Config at ~/zylos/components/wechat/config.json. Service: pm2 zylos-wechat.
 type: communication
 
+c4:
+  delivery: stdin
+c4_capabilities:
+  attachments: true
+
 lifecycle:
   npm: true
   service:
@@ -96,6 +101,8 @@ Primary config: `~/zylos/components/wechat/config.json`
 Environment variables are optional overrides on top of `config.json`, not the primary source of truth.
 
 ## Send Message
+
+Send attachments per the comm-bridge rules.
 
 ```bash
 # Text
